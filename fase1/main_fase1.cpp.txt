@@ -1,0 +1,87 @@
+// FASE 1: un motor 28BYJ-48 + ULN2003 con ESP32 (AccelStepper, HALF4WIRE).
+// Hace una vuelta completa en un sentido, pausa, y vuelve.
+#include <Arduino.h>
+#include <AccelStepper.h>
+
+// ---------- Pines (ESP32 DevKit 30 pines) ----------
+const uint8_t PIN_IN1 = 19;
+const uint8_t PIN_IN2 = 18;
+const uint8_t PIN_IN3 = 5;
+const uint8_t PIN_IN4 = 17;
+
+// ---------- Parámetros calibrables ----------
+// Pasos por vuelta del eje del motor en half-step (aprox. 4076; calibrar midiendo).
+const float STEPS_PER_REV = 4076.0;
+// Relación de engranaje del mecanismo impreso (vueltas del motor por vuelta de la salida).
+// 1.0 = salida directa al eje del motor.
+const float GEAR_RATIO = 1.0;
+// Velocidad y aceleración (pasos/s y pasos/s^2). Máx. fiable del 28BYJ-48: ~700-1000.
+const float MAX_SPEED = 700.0;
+const float ACCELERATION = 400.0;
+// Pausa entre sentidos (ms).
+const unsigned long PAUSE_MS = 1500;
+
+// Orden de pines para HALF4WIRE: IN1, IN3, IN2, IN4 (así lo exige el 28BYJ-48).
+AccelStepper stepper(AccelStepper::HALF4WIRE, PIN_IN1, PIN_IN3, PIN_IN2, PIN_IN4);
+
+// Pasos necesarios para una vuelta completa de la SALIDA del mecanismo.
+long stepsPerOutputRev() {
+  return lround(STEPS_PER_REV * GEAR_RATIO);
+}
+
+enum State { FORWARD, PAUSE_A, BACKWARD, PAUSE_B };
+State state = FORWARD;
+unsigned long pauseStart = 0;
+
+void setup() {
+  Serial.begin(115200);
+  delay(500);
+  Serial.println();
+  Serial.println("=== Fase 1: un motor 28BYJ-48 ===");
+  Serial.printf("Pasos por vuelta del motor: %.0f\n", STEPS_PER_REV);
+  Serial.printf("Relacion de engranaje: %.3f\n", GEAR_RATIO);
+  Serial.printf("Pasos por vuelta de la salida: %ld\n", stepsPerOutputRev());
+
+  stepper.setMaxSpeed(MAX_SPEED);
+  stepper.setAcceleration(ACCELERATION);
+  stepper.moveTo(stepsPerOutputRev());
+  Serial.println("Vuelta en sentido +");
+}
+
+void loop() {
+  // Movimiento no bloqueante: run() avanza un paso si corresponde.
+  stepper.run();
+
+  switch (state) {
+    case FORWARD:
+      if (stepper.distanceToGo() == 0) {
+        stepper.disableOutputs();  // bobinas apagadas: menos consumo y calor
+        pauseStart = millis();
+        state = PAUSE_A;
+        Serial.printf("Fin vuelta +, posicion = %ld. Pausa.\n", stepper.currentPosition());
+      }
+      break;
+    case PAUSE_A:
+      if (millis() - pauseStart >= PAUSE_MS) {
+        stepper.moveTo(0);
+        state = BACKWARD;
+        Serial.println("Vuelta en sentido -");
+      }
+      break;
+    case BACKWARD:
+      if (stepper.distanceToGo() == 0) {
+        stepper.disableOutputs();
+        pauseStart = millis();
+        state = PAUSE_B;
+        Serial.printf("Fin vuelta -, posicion = %ld. Pausa.\n", stepper.currentPosition());
+      }
+      break;
+    case PAUSE_B:
+      if (millis() - pauseStart >= PAUSE_MS) {
+        stepper.moveTo(stepsPerOutputRev());
+        state = FORWARD;
+        Serial.println("Vuelta en sentido +");
+      }
+      break;
+  }
+}
